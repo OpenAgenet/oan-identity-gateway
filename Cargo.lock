@@ -2724,6 +2724,7 @@ dependencies = [
  "futures-util",
  "oan-did-oan",
  "oan-protocol",
+ "oan-runtime-client",
  "reqwest",
  "serde",
  "serde_json",
@@ -2756,6 +2757,18 @@ dependencies = [
  "oan-package",
  "serde",
  "serde_json",
+ "url",
+]
+
+[[package]]
+name = "oan-runtime-client"
+version = "1.2.1"
+dependencies = [
+ "oan-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

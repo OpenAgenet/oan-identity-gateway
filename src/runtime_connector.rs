@@ -9,6 +9,7 @@ use serde_json::Value;
 use sha2::Digest;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
+use std::sync::Arc;
 #[cfg(unix)]
 use tokio::io::AsyncBufReadExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -22,25 +23,6 @@ use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
 pub const IPC_VERSION: &str = "oan-runtime-ipc-v1";
 const MAX_FRAME_BYTES: usize = 256 * 1024;
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IpcPresentationRequest {
-    version: String,
-    operation: String,
-    bearer: String,
-    expected_caller_id: String,
-    expected_tenant_id: Option<String>,
-    frame: Value,
-}
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IpcPresentationResponse {
-    version: String,
-    caller_id: String,
-    tenant_id: Option<String>,
-    presentation: Value,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -110,6 +92,13 @@ pub trait RuntimeIpcTransport: Send + Sync {
         &self,
         frame: Vec<u8>,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+}
+
+struct SharedTransportAdapter<T>(Arc<T>);
+impl<T: RuntimeIpcTransport> oan_runtime_client::RuntimeIpcTransport for SharedTransportAdapter<T> {
+    async fn round_trip(&self, frame: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.0.round_trip(frame).await
+    }
 }
 
 /// A trusted host implements this only after authenticating the Runtime channel.
@@ -289,7 +278,8 @@ impl RuntimeIpcTransport for UnixRuntimeTransport {
 }
 
 pub struct AuthenticatedRuntimeConnector<T> {
-    transport: T,
+    transport: Arc<T>,
+    shared_client: oan_runtime_client::RuntimeClient<SharedTransportAdapter<T>>,
     bearer: String,
     caller_id: String,
     tenant_id: Option<String>,
@@ -304,8 +294,16 @@ impl<T: RuntimeIpcTransport> AuthenticatedRuntimeConnector<T> {
         if !(32..=512).contains(&bearer.len()) || caller_id.is_empty() {
             return Err("invalid_ipc_credentials".into());
         }
+        let transport = Arc::new(transport);
+        let shared_client = oan_runtime_client::RuntimeClient::new(
+            SharedTransportAdapter(Arc::clone(&transport)),
+            bearer.clone(),
+            caller_id.clone(),
+            tenant_id.clone(),
+        )?;
         Ok(Self {
             transport,
+            shared_client,
             bearer,
             caller_id,
             tenant_id,
@@ -395,40 +393,12 @@ impl<T: RuntimeIpcTransport> AuthenticatedRuntimeConnector<T> {
     }
 
     pub async fn presentation(&self, frame: Value, timeout_ms: u64) -> Result<Value, String> {
-        let request = IpcPresentationRequest {
-            version: IPC_VERSION.into(),
-            operation: "presentation".into(),
-            bearer: self.bearer.clone(),
-            expected_caller_id: self.caller_id.clone(),
-            expected_tenant_id: self.tenant_id.clone(),
-            frame,
-        };
-        let bytes = serde_json::to_vec(&request).map_err(|_| "ipc_schema_invalid")?;
-        if bytes.len() > MAX_FRAME_BYTES {
-            return Err("ipc_frame_too_large".into());
-        }
-        let raw = timeout(
+        timeout(
             Duration::from_millis(timeout_ms),
-            self.transport.round_trip(bytes),
+            self.shared_client.presentation_frame(frame),
         )
         .await
-        .map_err(|_| "runtime_ipc_timeout")??;
-        if raw.len() > MAX_FRAME_BYTES {
-            return Err("ipc_frame_too_large".into());
-        }
-        let response: IpcPresentationResponse = serde_json::from_slice(&raw).map_err(|_| {
-            serde_json::from_slice::<Value>(&raw)
-                .ok()
-                .and_then(|value| value.get("code").and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| "ipc_schema_invalid".into())
-        })?;
-        if response.version != IPC_VERSION
-            || response.caller_id != self.caller_id
-            || response.tenant_id != self.tenant_id
-        {
-            return Err("ipc_result_binding_mismatch".into());
-        }
-        Ok(response.presentation)
+        .map_err(|_| "runtime_ipc_timeout")?
     }
 }
 

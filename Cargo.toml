@@ -21,6 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 oan-protocol = { path = "../oan-protocol-common/crates/oan-protocol" }
+oan-runtime-client = { path = "../oan-protocol-common/crates/oan-runtime-client" }
 
 oan-did-oan = { path = "../oan-protocol-common/crates/oan-did-oan" }
 
