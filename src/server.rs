@@ -147,9 +147,6 @@ async fn handle(
     let route = config
         .route(authenticated_tenant, target_did)
         .map_err(|_| "tenant_route_denied")?;
-    // Route policy comes only from trusted configuration selected by the
-    // Runtime-authenticated tenant. No caller-controlled header can enable,
-    // disable or reuse another tenant's VP decision.
     let vp = crate::vp::enforce(
         &connector,
         crate::vp::VpBoundaryInput {

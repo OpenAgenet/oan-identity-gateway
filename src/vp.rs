@@ -1,7 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
-
-//! Multi-tenant VP enforcement helpers. All cryptographic work is delegated to
-//! the tenant-bound Identity Runtime connector.
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 use crate::{
     config::VpMode,
@@ -546,8 +546,6 @@ mod tests {
                 VpBoundaryResult::Verified(_)
             ));
         }
-        // Each request performs capability negotiation followed by verification;
-        // no result from a previous Runtime process/configuration is cached.
         assert_eq!(*calls.lock().unwrap(), 4);
     }
 
