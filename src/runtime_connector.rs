@@ -414,7 +414,11 @@ pub fn input_digest(
         sha2::Sha256::digest(canonical_json(&value).as_bytes())
     )
 }
-fn sign_input_digest(intent: &Value, caller_id: &str, tenant_id: Option<&str>) -> String {
+pub(crate) fn sign_input_digest(
+    intent: &Value,
+    caller_id: &str,
+    tenant_id: Option<&str>,
+) -> String {
     let value = serde_json::json!({"intent": intent, "callerId": caller_id, "tenantId": tenant_id});
     format!(
         "sha256:{:x}",

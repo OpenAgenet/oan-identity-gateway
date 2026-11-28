@@ -5,6 +5,8 @@
 
 pub mod config;
 pub mod envelope;
+pub mod outbound;
+pub mod outbound_vp;
 pub mod runtime_connector;
 pub mod server;
 pub mod vp;
