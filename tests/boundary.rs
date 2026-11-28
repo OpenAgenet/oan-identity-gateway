@@ -29,6 +29,36 @@ fn tenant_routes_cannot_cross_boundaries() {
     assert!(config.route("other-tenant", resource).is_err());
 }
 #[test]
+fn vp_policy_defaults_disabled_and_requires_local_identity_when_enabled() {
+    let mut config: Config = serde_json::from_str(include_str!("../examples/config.json")).unwrap();
+    assert_eq!(
+        config.routes[0].vp_mode,
+        oan_identity_gateway::config::VpMode::Disabled
+    );
+    config.routes[0].vp_mode = oan_identity_gateway::config::VpMode::Required;
+    assert!(config.validate().is_err());
+    config.routes[0].vp_identity_ref = Some("tenant-verifier".into());
+    assert!(config.validate().is_ok());
+}
+
+#[tokio::test]
+async fn presentation_ipc_cannot_reuse_another_tenants_result() {
+    let response = serde_json::to_vec(
+        &serde_json::json!({"version":IPC_VERSION,"callerId":"process-a","tenantId":"tenant-b",
+        "presentation":{"schemaVersion":"1","requestId":"cap-1","decision":"allow","result":{}}}),
+    )
+    .unwrap();
+    let connector = AuthenticatedRuntimeConnector::new(
+        IpcEcho { response },
+        "b".repeat(32),
+        "process-a".into(),
+        Some("tenant-a".into()),
+    )
+    .unwrap();
+    assert_eq!(connector.presentation(serde_json::json!({"schemaVersion":"1","requestId":"cap-1","operation":"presentation.capabilities"}),1000)
+        .await.unwrap_err(),"ipc_result_binding_mismatch");
+}
+#[test]
 fn duplicate_routes_and_credentials_are_rejected() {
     let mut config: Config = serde_json::from_str(include_str!("../examples/config.json")).unwrap();
     config.routes.push(config.routes[0].clone());

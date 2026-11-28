@@ -5,12 +5,40 @@
 
 use crate::GatewayError;
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VpMode {
+    #[default]
+    Disabled,
+    Optional,
+    Required,
+}
+fn default_vp_profile() -> String {
+    "oan-vp-v1".into()
+}
+fn default_vp_max_presentation_bytes() -> usize {
+    192 * 1024
+}
+fn default_vp_runtime_timeout_ms() -> u64 {
+    5_000
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TenantRoute {
     pub tenant_id: String,
     pub resource_did: String,
     pub destination: String,
+    #[serde(default)]
+    pub vp_mode: VpMode,
+    #[serde(default = "default_vp_profile")]
+    pub vp_profile: String,
+    #[serde(default = "default_vp_max_presentation_bytes")]
+    pub vp_max_presentation_bytes: usize,
+    #[serde(default = "default_vp_runtime_timeout_ms")]
+    pub vp_runtime_timeout_ms: u64,
+    #[serde(default)]
+    pub vp_identity_ref: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -97,6 +125,17 @@ impl Config {
                 || !url.username().is_empty()
                 || url.password().is_some()
                 || url.fragment().is_some()
+            {
+                return Err(GatewayError::InvalidConfig);
+            }
+            if route.vp_profile != "oan-vp-v1"
+                || !(1..=192 * 1024).contains(&route.vp_max_presentation_bytes)
+                || !(100..=30_000).contains(&route.vp_runtime_timeout_ms)
+                || (!matches!(route.vp_mode, VpMode::Disabled)
+                    && route
+                        .vp_identity_ref
+                        .as_deref()
+                        .is_none_or(|value| value.is_empty() || value.len() > 256))
             {
                 return Err(GatewayError::InvalidConfig);
             }

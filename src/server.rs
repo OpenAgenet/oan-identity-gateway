@@ -23,7 +23,9 @@ use tokio::{
     time::{timeout, Duration},
 };
 
-const MAX_REQUEST: usize = 256 * 1024;
+const MAX_REQUEST_HEADERS: usize = 320 * 1024;
+const MAX_REQUEST_BODY: usize = 256 * 1024;
+const MAX_RESPONSE: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn has_terminal_response_proof(bytes: &[u8]) -> bool {
@@ -145,6 +147,33 @@ async fn handle(
     let route = config
         .route(authenticated_tenant, target_did)
         .map_err(|_| "tenant_route_denied")?;
+    // Route policy comes only from trusted configuration selected by the
+    // Runtime-authenticated tenant. No caller-controlled header can enable,
+    // disable or reuse another tenant's VP decision.
+    let vp = crate::vp::enforce(
+        &connector,
+        crate::vp::VpBoundaryInput {
+            mode: route.vp_mode,
+            profile: &route.vp_profile,
+            max_presentation_bytes: route.vp_max_presentation_bytes,
+            timeout_ms: route.vp_runtime_timeout_ms,
+            identity_ref: route.vp_identity_ref.as_deref(),
+            expected_caller_id: &caller_id,
+            expected_tenant_id: authenticated_tenant,
+            resource_did: target_did,
+            authenticated_caller_did: &context.subject_did,
+            method: &method,
+            target: &target,
+            content_type: headers.get("content-type").map(String::as_str),
+            payload_digest: &payload_digest,
+            envelope: &envelope,
+        },
+    )
+    .await
+    .map_err(|error| {
+        eprintln!("Runtime VP verification failed: {error}");
+        "vp_verification_failed"
+    })?;
     let proxy_did = config
         .gateway_did
         .as_deref()
@@ -205,6 +234,14 @@ async fn handle(
         .header("x-oan-sidecar-token", backend_token)
         .header("x-oan-verified-principal", context.subject_did)
         .header("x-oan-request-id", request_id);
+    request = match &vp {
+        crate::vp::VpBoundaryResult::Disabled => request,
+        crate::vp::VpBoundaryResult::NotPresent => request.header("x-oan-vp-status", "not-present"),
+        crate::vp::VpBoundaryResult::Verified(verified) => request
+            .header("x-oan-vp-status", "verified")
+            .header("x-oan-vp-holder", &verified.holder)
+            .header("x-oan-vp-receipt-id", &verified.receipt_id),
+    };
     if config.forward_verified_envelope {
         // This is the exact envelope verified above, never a caller supplied
         // principal. The downstream ingress must independently verify it using
@@ -234,6 +271,10 @@ async fn handle(
     // including proof-less 5xx responses, are never retried here.
     let mut response = None;
     for attempt in 0..20 {
+        if !vp.authorization_current() {
+            let _ = write_error(socket, 401, "vp_authorization_expired").await;
+            return Ok(());
+        }
         match request
             .try_clone()
             .ok_or("backend_request_clone_failed")?
@@ -287,7 +328,7 @@ async fn handle(
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| "backend_read_failed")?;
-            if bytes.len() + chunk.len() > MAX_REQUEST * 4 {
+            if bytes.len() + chunk.len() > MAX_RESPONSE {
                 return Err("response_too_large".into());
             }
             bytes.extend_from_slice(&chunk);
@@ -409,7 +450,7 @@ async fn handle(
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| "backend_read_failed")?;
-        if bytes.len() + chunk.len() > MAX_REQUEST * 4 {
+        if bytes.len() + chunk.len() > MAX_RESPONSE {
             return Err("response_too_large".into());
         }
         bytes.extend_from_slice(&chunk);
@@ -517,13 +558,16 @@ async fn read_request(
             return Err("ingress_connection_closed".into());
         };
         bytes.extend_from_slice(&chunk[..n]);
-        if bytes.len() > MAX_REQUEST {
-            return Err("request_too_large".into());
-        };
         if let Some(p) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
             header_end = p + 4;
+            if header_end > MAX_REQUEST_HEADERS {
+                return Err("request_too_large".into());
+            }
             break;
         }
+        if bytes.len() > MAX_REQUEST_HEADERS {
+            return Err("request_too_large".into());
+        };
     }
     let head = String::from_utf8(bytes[..header_end].to_vec()).map_err(|_| "invalid_http")?;
     let mut lines = head.split("\r\n");
@@ -558,7 +602,7 @@ async fn read_request(
             .map_err(|_| "invalid_content_length")?,
         None => 0,
     };
-    if header_end + length > MAX_REQUEST {
+    if length > MAX_REQUEST_BODY || header_end + length > MAX_REQUEST_HEADERS + MAX_REQUEST_BODY {
         return Err("request_too_large".into());
     };
     while bytes.len() < header_end + length {

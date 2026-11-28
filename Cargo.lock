@@ -2679,6 +2679,7 @@ dependencies = [
  "bs58 0.5.1",
  "chrono",
  "ed25519-dalek",
+ "flume",
  "futures",
  "hex",
  "iref",
@@ -2719,6 +2720,7 @@ name = "oan-identity-gateway"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "oan-did-oan",
  "oan-protocol",

@@ -7,6 +7,7 @@ pub mod config;
 pub mod envelope;
 pub mod runtime_connector;
 pub mod server;
+pub mod vp;
 use serde_json::{json, Value};
 use thiserror::Error;
 #[derive(Debug, Error)]

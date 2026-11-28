@@ -40,6 +40,11 @@ fn gw_01_current_gateway_rejects_actual_http_lab_destinations() {
                 tenant_id: name.into(),
                 resource_did: actor["did"].as_str().unwrap().into(),
                 destination: destination.into(),
+                vp_mode: Default::default(),
+                vp_profile: "oan-vp-v1".into(),
+                vp_max_presentation_bytes: 192 * 1024,
+                vp_runtime_timeout_ms: 5_000,
+                vp_identity_ref: None,
             }],
         };
         assert!(
@@ -71,6 +76,11 @@ fn https_config() -> Config {
                 tenant_id: if i < 3 { "lab-a" } else { "lab-b" }.into(),
                 resource_did: m["resources"][name]["did"].as_str().unwrap().into(),
                 destination: format!("https://gateway-test.invalid/{name}"),
+                vp_mode: Default::default(),
+                vp_profile: "oan-vp-v1".into(),
+                vp_max_presentation_bytes: 192 * 1024,
+                vp_runtime_timeout_ms: 5_000,
+                vp_identity_ref: None,
             })
             .collect(),
     }

@@ -25,6 +25,23 @@ const MAX_FRAME_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IpcPresentationRequest {
+    version: String,
+    operation: String,
+    bearer: String,
+    frame: Value,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IpcPresentationResponse {
+    version: String,
+    caller_id: String,
+    tenant_id: Option<String>,
+    presentation: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerifiedRuntimeContext {
     pub subject_did: String,
     pub audience_did: String,
@@ -357,7 +374,10 @@ impl<T: RuntimeIpcTransport> AuthenticatedRuntimeConnector<T> {
                         return Err(code.to_owned());
                     }
                 }
-                eprintln!("Runtime sign IPC returned invalid response ({} bytes)", raw.len());
+                eprintln!(
+                    "Runtime sign IPC returned invalid response ({} bytes)",
+                    raw.len()
+                );
                 return Err("ipc_schema_invalid".into());
             }
         };
@@ -370,6 +390,41 @@ impl<T: RuntimeIpcTransport> AuthenticatedRuntimeConnector<T> {
             return Err("ipc_result_binding_mismatch".into());
         }
         Ok(response.signed)
+    }
+
+    pub async fn presentation(&self, frame: Value, timeout_ms: u64) -> Result<Value, String> {
+        let request = IpcPresentationRequest {
+            version: IPC_VERSION.into(),
+            operation: "presentation".into(),
+            bearer: self.bearer.clone(),
+            frame,
+        };
+        let bytes = serde_json::to_vec(&request).map_err(|_| "ipc_schema_invalid")?;
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err("ipc_frame_too_large".into());
+        }
+        let raw = timeout(
+            Duration::from_millis(timeout_ms),
+            self.transport.round_trip(bytes),
+        )
+        .await
+        .map_err(|_| "runtime_ipc_timeout")??;
+        if raw.len() > MAX_FRAME_BYTES {
+            return Err("ipc_frame_too_large".into());
+        }
+        let response: IpcPresentationResponse = serde_json::from_slice(&raw).map_err(|_| {
+            serde_json::from_slice::<Value>(&raw)
+                .ok()
+                .and_then(|value| value.get("code").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "ipc_schema_invalid".into())
+        })?;
+        if response.version != IPC_VERSION
+            || response.caller_id != self.caller_id
+            || response.tenant_id != self.tenant_id
+        {
+            return Err("ipc_result_binding_mismatch".into());
+        }
+        Ok(response.presentation)
     }
 }
 

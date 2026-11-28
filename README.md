@@ -105,6 +105,25 @@ opening ports, starting business processes or cleaning existing deployments.
 Runtime reachability, private-backend isolation or end-to-end authentication.
 Validate those in the actual deployment before enabling a protected route.
 
+## Per-route Verifiable Presentation enforcement
+
+Each trusted tenant route has an independent `vpMode` (`disabled`, `optional`
+or `required`), profile, size limit, Runtime timeout and local
+`vpIdentityRef`. The default is `disabled` and preserves the old forwarding
+path without presentation IPC or trust-state queries. Tenant selection still
+comes from the authenticated Runtime result; caller headers cannot select a VP
+policy or reuse another tenant's challenge, result or receipt.
+
+When enabled, the Gateway accepts VP material only from `message.payload.vp`
+inside the signed identity envelope. It negotiates Runtime capability and
+requires the verification result to bind the holder, verifier, tenant, session,
+operation, exact HTTP request digest and opaque receipt. Required routes fail
+closed before backend dispatch on missing VP, old Runtime, timeout, malformed
+output, invalid credentials or stale OAN governance. Optional routes allow an
+absent VP as the explicit `not-present` state, but never downgrade a supplied
+invalid VP. Complete VPs, VCs, challenges and proofs are not logged or forwarded
+as headers.
+
 The operator owns trust pins, tenants, routing, TLS termination, service
 management and backend isolation. No scenario graph, demo run identifier, fixed
 port, SSH account, worker UID or demo launcher is required. Keep business ACLs
