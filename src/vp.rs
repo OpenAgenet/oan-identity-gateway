@@ -449,6 +449,37 @@ mod tests {
         .unwrap()
     }
 
+    fn verified_response() -> Value {
+        json!({
+            "schemaVersion":"1","requestId":"correlation-1","decision":"allow","receiptId":"receipt-1",
+            "result":{"schemaVersion":"1","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
+                "caller":"gateway","tenant":"tenant-a","holder":"did:oan:TEST:holder","verifier":"did:oan:TEST:resource",
+                "sessionId":"session-1","operation":"tool.run","requestBindingDigest":"sha256:binding",
+                "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
+                "credentials":[{"type":"ExampleCredential","issuer":"did:oan:TEST:issuer","subject":"did:oan:TEST:holder",
+                    "signature":"valid","status":"active","issuerAuthorization":"valid","claimsPolicy":"satisfied"}],
+                "governance":{"state":"active","freshness":"current"},
+                "effectiveClaims":{"subjectDid":"did:oan:TEST:holder","credentialTypes":["ExampleCredential"]},
+                "expiresAt":"2099-11-28T09:00:00Z"}
+        })
+    }
+
+    fn parse_response(value: Value) -> Result<VerifiedVpPrincipal, String> {
+        parse_verified_response(
+            value,
+            "correlation-1",
+            "presentation-request-1",
+            "did:oan:TEST:resource",
+            "did:oan:TEST:holder",
+            "did:oan:TEST:holder",
+            "gateway",
+            "tenant-a",
+            "session-1",
+            "tool.run",
+            "sha256:binding",
+        )
+    }
+
     #[test]
     fn binding_changes_with_payload() {
         assert_ne!(
@@ -547,6 +578,41 @@ mod tests {
             ));
         }
         assert_eq!(*calls.lock().unwrap(), 4);
+    }
+
+    #[test]
+    fn runtime_allow_result_rejects_cross_boundary_mutations() {
+        assert!(parse_response(verified_response()).is_ok());
+        for (pointer, replacement) in [
+            ("/requestId", json!("other-correlation")),
+            ("/result/requestId", json!("other-request")),
+            ("/result/caller", json!("other-gateway")),
+            ("/result/tenant", json!("tenant-b")),
+            ("/result/holder", json!("did:oan:TEST:other-holder")),
+            ("/result/verifier", json!("did:oan:TEST:other-resource")),
+            ("/result/sessionId", json!("session-2")),
+            ("/result/operation", json!("tool.admin")),
+            ("/result/requestBindingDigest", json!("sha256:other")),
+            ("/result/presentation/replay", json!("replayed")),
+            ("/result/governance/freshness", json!("stale")),
+            ("/result/credentials/0/status", json!("revoked")),
+            (
+                "/result/effectiveClaims/subjectDid",
+                json!("did:oan:TEST:other-holder"),
+            ),
+            ("/result/expiresAt", json!("not-a-time")),
+        ] {
+            let mut value = verified_response();
+            *value.pointer_mut(pointer).unwrap() = replacement;
+            assert!(parse_response(value).is_err(), "{pointer}");
+        }
+        let mut header_injection = verified_response();
+        header_injection["receiptId"] = json!("receipt-1\r\nx-oan-admin:true");
+        header_injection["result"]["receiptId"] = header_injection["receiptId"].clone();
+        assert_eq!(
+            parse_response(header_injection).unwrap_err(),
+            "vp_result_malformed"
+        );
     }
 
     #[tokio::test]
