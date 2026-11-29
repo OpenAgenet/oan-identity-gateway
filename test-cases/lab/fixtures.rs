@@ -7,12 +7,12 @@ pub fn lab_root() -> PathBuf {
     std::env::var_os("OAN_LAB_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oan-agent-integration-lab")
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../oan-identity-stack-testbed")
         })
 }
 pub fn read(relative: &str) -> Value {
     let text = std::fs::read_to_string(lab_root().join(relative))
-        .expect("lab fixture missing: clone oan-agent-integration-lab or set OAN_LAB_ROOT");
+        .expect("lab fixture missing: clone oan-identity-stack-testbed or set OAN_LAB_ROOT");
     serde_json::from_str(text.trim_start_matches('\u{feff}')).expect("invalid lab fixture JSON")
 }
 pub fn manifest() -> Value {

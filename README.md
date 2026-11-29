@@ -68,7 +68,7 @@ Community Skill identity verification does not require this component. It uses t
 
 ## Integration test cases
 
-See [test-cases/README.md](test-cases/README.md) for the lab-based scenario matrix, executable cases, run commands and explicit blocked end-to-end gates. Test identities are reused from `oan-agent-integration-lab`; no identity keys are copied into this repository.
+See [test-cases/README.md](test-cases/README.md) for the lab-based scenario matrix, executable cases, run commands and explicit blocked end-to-end gates. Test identities are reused from `oan-identity-stack-testbed`; no identity keys are copied into this repository.
 
 ## Native protocol integration boundary
 

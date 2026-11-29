@@ -125,7 +125,7 @@ fn http_presentation_body(
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&serde_json::json!({
-        "profile":"oan-http-vp-v1",
+        "profile":"oan-http-vp",
         "contentType":content_type.unwrap_or("application/octet-stream"),
         "payloadBase64url":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload),
         "vp":{
@@ -170,7 +170,7 @@ mod tests {
         let body =
             http_presentation_body(&outbound, Some("application/json"), b"{\"a\":1}").unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["profile"], "oan-http-vp-v1");
+        assert_eq!(value["profile"], "oan-http-vp");
         assert_eq!(value["contentType"], "application/json");
         assert_eq!(value["vp"]["presentationRequestId"], "request-1");
         assert_eq!(
