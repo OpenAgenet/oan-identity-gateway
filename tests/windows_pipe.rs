@@ -139,7 +139,7 @@ async fn gateway_connects_to_actual_node_runtime_pipe() {
         "/invoke",
         Some("application/json"),
         payload_digest,
-        "did:oan:fixture-resource",
+        "did:oan:fixture-resource#service-1",
     );
     let vp_envelope = presentation_envelope(&request_binding_digest);
     let verified = enforce(&connector, vp_input(&vp_envelope, payload_digest))
@@ -171,7 +171,7 @@ fn presentation_envelope(request_binding_digest: &str) -> serde_json::Value {
         "presentation":{
             "holder":"did:oan:fixture",
             "presentationContext":{
-                "profile":"oan-vp-v1",
+                "profile":"oan-vp",
                 "verifier":"did:oan:fixture-resource",
                 "sessionId":"session-cross-language",
                 "operation":"POST /invoke",
@@ -186,13 +186,14 @@ fn presentation_envelope(request_binding_digest: &str) -> serde_json::Value {
 fn vp_input<'a>(envelope: &'a serde_json::Value, payload_digest: &'a str) -> VpBoundaryInput<'a> {
     VpBoundaryInput {
         mode: VpMode::Required,
-        profile: "oan-vp-v1",
+        profile: "oan-vp",
         max_presentation_bytes: 192 * 1024,
         timeout_ms: 5_000,
         identity_ref: Some("fixture-resource"),
         expected_caller_id: "gateway-test",
         expected_tenant_id: "tenant-test",
         resource_did: "did:oan:fixture-resource",
+        service_ref: "did:oan:fixture-resource#service-1",
         authenticated_caller_did: "did:oan:fixture",
         method: "POST",
         target: "/invoke",

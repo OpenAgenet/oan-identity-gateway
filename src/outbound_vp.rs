@@ -8,6 +8,9 @@ use crate::{
     runtime_connector::{AuthenticatedRuntimeConnector, RuntimeIpcTransport},
 };
 use serde_json::{json, Value};
+
+const PRESENTATION_CONTRACT_DIGEST: &str =
+    "sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f";
 use sha2::{Digest, Sha256};
 
 pub struct OutboundPresentationInput<'a> {
@@ -243,6 +246,13 @@ fn require_request_binding(
 
 fn require_capabilities(value: &Value, request_id: &str) -> Result<(), String> {
     require_allow(value, request_id)?;
+    if value
+        .pointer("/result/contractDigest")
+        .and_then(Value::as_str)
+        != Some(PRESENTATION_CONTRACT_DIGEST)
+    {
+        return Err("vp_runtime_unsupported".into());
+    }
     let operations = value
         .pointer("/result/operations")
         .and_then(Value::as_array)

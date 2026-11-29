@@ -9,6 +9,9 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+const PRESENTATION_CONTRACT_DIGEST: &str =
+    "sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f";
 use sha2::Digest;
 
 #[derive(Debug, Deserialize)]
@@ -55,6 +58,7 @@ pub struct VpBoundaryInput<'a> {
     pub expected_caller_id: &'a str,
     pub expected_tenant_id: &'a str,
     pub resource_did: &'a str,
+    pub service_ref: &'a str,
     pub authenticated_caller_did: &'a str,
     pub method: &'a str,
     pub target: &'a str,
@@ -105,18 +109,29 @@ pub async fn enforce<T: RuntimeIpcTransport>(
     let session_id = bounded(&supplied.presentation, "/presentationContext/sessionId")?;
     let operation = bounded(&supplied.presentation, "/presentationContext/operation")?;
     let protocol = bounded(&supplied.presentation, "/presentationContext/protocol")?;
+    let protocol_version = optional_bounded(
+        &supplied.presentation,
+        "/presentationContext/protocolVersion",
+    )?;
     let purpose = bounded(&supplied.presentation, "/presentationContext/purpose")?;
     let expected_binding = binding_digest(
         input.method,
         input.target,
         input.content_type,
         input.payload_digest,
-        input.resource_did,
+        input.service_ref,
     );
     let correlation_id = format!("vp-verify-{}", short_digest(input.payload_digest));
+    let mut verification_context = json!({"identityRef":input.identity_ref.ok_or("vp_identity_ref_missing")?,
+        "peerDid":holder_did,"purpose":purpose,"protocol":protocol,"operation":operation,"sessionId":session_id});
+    if let Some(value) = protocol_version {
+        verification_context
+            .as_object_mut()
+            .unwrap()
+            .insert("protocolVersion".into(), Value::String(value));
+    }
     let response = runtime.presentation(json!({"schemaVersion":"1","requestId":correlation_id,"operation":"presentation.verify","input":{
-            "context":{"identityRef":input.identity_ref.ok_or("vp_identity_ref_missing")?,"peerDid":holder_did,"purpose":purpose,
-            "protocol":protocol,"operation":operation,"sessionId":session_id},"presentation":supplied.presentation,
+            "context":verification_context,"presentation":supplied.presentation,
         "presentationRequestId":supplied.presentation_request_id}}), input.timeout_ms).await?;
     parse_verified_response(
         response,
@@ -143,6 +158,10 @@ fn validate_capability(
     if value.get("schemaVersion").and_then(Value::as_str) != Some("1")
         || value.get("requestId").and_then(Value::as_str) != Some(request_id)
         || value.get("decision").and_then(Value::as_str) != Some("allow")
+        || value
+            .pointer("/result/contractDigest")
+            .and_then(Value::as_str)
+            != Some(PRESENTATION_CONTRACT_DIGEST)
         || !value
             .pointer("/result/profiles")
             .and_then(Value::as_array)
@@ -178,6 +197,18 @@ fn parse_verified_response(
         || value.get("requestId").and_then(Value::as_str) != Some(correlation_id)
         || value.get("decision").and_then(Value::as_str) != Some("allow")
     {
+        if let Some(code) = value
+            .get("errorCode")
+            .and_then(Value::as_str)
+            .filter(|code| {
+                code.starts_with("vp_")
+                    && code
+                        .chars()
+                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+            })
+        {
+            eprintln!("Runtime VP verification denied: {code}");
+        }
         return Err("vp_verification_denied".into());
     }
     let result = value.get("result").ok_or("vp_result_malformed")?;
@@ -186,6 +217,8 @@ fn parse_verified_response(
         .and_then(Value::as_str)
         .ok_or("vp_result_malformed")?;
     let valid = result.get("schemaVersion").and_then(Value::as_str) == Some("1")
+        && result.get("contractDigest").and_then(Value::as_str)
+            == Some(PRESENTATION_CONTRACT_DIGEST)
         && result.get("decision").and_then(Value::as_str) == Some("allow")
         && result.get("receiptId").and_then(Value::as_str) == Some(receipt)
         && result.get("requestId").and_then(Value::as_str) == Some(presentation_request_id)
@@ -300,6 +333,15 @@ fn bounded(value: &Value, pointer: &str) -> Result<String, String> {
         .map(str::to_owned)
         .ok_or("vp_malformed".into())
 }
+fn optional_bounded(value: &Value, pointer: &str) -> Result<Option<String>, String> {
+    match value.pointer(pointer) {
+        None => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() && text.len() <= 256 => {
+            Ok(Some(text.clone()))
+        }
+        _ => Err("vp_malformed".into()),
+    }
+}
 fn binding_digest(
     method: &str,
     target: &str,
@@ -370,22 +412,26 @@ mod tests {
             let request_id = inner["requestId"].as_str().unwrap();
             let presentation = if inner["operation"] == "presentation.capabilities" {
                 json!({"schemaVersion":"1","requestId":request_id,"decision":"allow","result":{
-                    "schemaVersion":"1","profiles":if self.capability_supported {json!(["oan-vp-v1"])} else {json!([])},
-                    "cryptosuites":["oan-eddsa-jcs-2026"],"maxPresentationBytes":196608,
+                    "schemaVersion":"1","contractDigest":"sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f","profiles":if self.capability_supported {json!(["oan-vp"])} else {json!([])},
+                    "cryptosuites":["eddsa-jcs-2022"],"maxPresentationBytes":196608,
                     "operations":if self.capability_supported {json!(["presentation.verify"])} else {json!([])}}})
             } else {
                 let supplied = &inner["input"]["presentation"];
                 let holder = supplied["holder"].as_str().unwrap();
                 let context = &supplied["presentationContext"];
+                assert_eq!(
+                    inner["input"]["context"]["protocolVersion"],
+                    context["protocolVersion"]
+                );
                 let binding = binding_digest(
                     "POST",
                     "/tools/run",
                     Some("application/json"),
                     "sha256:body",
-                    "did:oan:TEST:resource",
+                    "did:oan:TEST:resource#service-1",
                 );
                 json!({"schemaVersion":"1","requestId":request_id,"decision":"allow","receiptId":"receipt-1","result":{
-                    "schemaVersion":"1","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
+                    "schemaVersion":"1","contractDigest":"sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
                     "caller":"gateway","tenant":"tenant-a","holder":holder,"verifier":"did:oan:TEST:resource",
                     "sessionId":context["sessionId"],"operation":context["operation"],"requestBindingDigest":binding,
                     "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
@@ -406,20 +452,21 @@ mod tests {
 
     fn envelope() -> Value {
         json!({"message":{"payload":{"vp":{"presentationRequestId":"presentation-request-1","presentation":{
-            "holder":"did:oan:TEST:holder","presentationContext":{"profile":"oan-vp-v1","sessionId":"session-1",
-                "operation":"tool.run","protocol":"mcp","purpose":"invoke"}}}}}})
+            "holder":"did:oan:TEST:holder","presentationContext":{"profile":"oan-vp","sessionId":"session-1",
+                "operation":"tool.run","protocol":"mcp","protocolVersion":"2025-11-25","purpose":"invoke"}}}}}})
     }
 
     fn input<'a>(envelope: &'a Value, mode: VpMode) -> VpBoundaryInput<'a> {
         VpBoundaryInput {
             mode,
-            profile: "oan-vp-v1",
+            profile: "oan-vp",
             max_presentation_bytes: 4096,
             timeout_ms: 1000,
             identity_ref: Some("resource-local"),
             expected_caller_id: "gateway",
             expected_tenant_id: "tenant-a",
             resource_did: "did:oan:TEST:resource",
+            service_ref: "did:oan:TEST:resource#service-1",
             authenticated_caller_did: "did:oan:TEST:holder",
             method: "POST",
             target: "/tools/run",
@@ -452,7 +499,7 @@ mod tests {
     fn verified_response() -> Value {
         json!({
             "schemaVersion":"1","requestId":"correlation-1","decision":"allow","receiptId":"receipt-1",
-            "result":{"schemaVersion":"1","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
+            "result":{"schemaVersion":"1","contractDigest":"sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
                 "caller":"gateway","tenant":"tenant-a","holder":"did:oan:TEST:holder","verifier":"did:oan:TEST:resource",
                 "sessionId":"session-1","operation":"tool.run","requestBindingDigest":"sha256:binding",
                 "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
@@ -618,7 +665,7 @@ mod tests {
     #[tokio::test]
     async fn delegated_holder_requires_verified_relationship_to_authenticated_caller() {
         let delegated = json!({"message":{"payload":{"vp":{"presentationRequestId":"presentation-request-1","presentation":{
-            "holder":"did:oan:TEST:delegatee","presentationContext":{"profile":"oan-vp-v1","sessionId":"session-1",
+            "holder":"did:oan:TEST:delegatee","presentationContext":{"profile":"oan-vp","sessionId":"session-1",
                 "operation":"tool.run","protocol":"mcp","purpose":"invoke"}}}}}});
         let mut delegated_input = input(&delegated, VpMode::Required);
         delegated_input.authenticated_caller_did = "did:oan:TEST:delegator";

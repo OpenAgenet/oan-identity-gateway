@@ -15,7 +15,7 @@ pub enum VpMode {
     Required,
 }
 fn default_vp_profile() -> String {
-    "oan-vp-v1".into()
+    "oan-vp".into()
 }
 fn default_vp_max_presentation_bytes() -> usize {
     192 * 1024
@@ -128,7 +128,7 @@ impl Config {
             {
                 return Err(GatewayError::InvalidConfig);
             }
-            if route.vp_profile != "oan-vp-v1"
+            if route.vp_profile != "oan-vp"
                 || !(1..=192 * 1024).contains(&route.vp_max_presentation_bytes)
                 || !(100..=30_000).contains(&route.vp_runtime_timeout_ms)
                 || (!matches!(route.vp_mode, VpMode::Disabled)

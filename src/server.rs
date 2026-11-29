@@ -120,6 +120,10 @@ async fn handle(
         .get("targetResourceDid")
         .and_then(Value::as_str)
         .ok_or("target_resource_missing")?;
+    let service_ref = envelope
+        .pointer("/message/serviceRef")
+        .and_then(Value::as_str)
+        .ok_or("service_ref_missing")?;
     let claimed_tenant = envelope
         .get("tenantId")
         .and_then(Value::as_str)
@@ -158,6 +162,7 @@ async fn handle(
             expected_caller_id: &caller_id,
             expected_tenant_id: authenticated_tenant,
             resource_did: target_did,
+            service_ref,
             authenticated_caller_did: &context.subject_did,
             method: &method,
             target: &target,
@@ -238,6 +243,16 @@ async fn handle(
             .header("x-oan-vp-status", "verified")
             .header("x-oan-vp-holder", &verified.holder)
             .header("x-oan-vp-receipt-id", &verified.receipt_id),
+    };
+    let vp_receipt_header = match &vp {
+        crate::vp::VpBoundaryResult::Verified(verified) => {
+            format!(
+                "X-OAN-VP-Status: verified\r\nX-OAN-VP-Receipt-Id: {}\r\n",
+                verified.receipt_id
+            )
+        }
+        crate::vp::VpBoundaryResult::NotPresent => "X-OAN-VP-Status: not-present\r\n".to_owned(),
+        crate::vp::VpBoundaryResult::Disabled => String::new(),
     };
     if config.forward_verified_envelope {
         // This is the exact envelope verified above, never a caller supplied
@@ -321,6 +336,16 @@ async fn handle(
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let downstream_vp_status = response
+            .headers()
+            .get("x-oan-vp-status")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let downstream_vp_receipt = response
+            .headers()
+            .get("x-oan-vp-receipt-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -344,6 +369,13 @@ async fn handle(
             if let Some(value) = receiver_proof {
                 head.push_str(&format!("X-OAN-Response-Envelope: {value}\r\n"));
             }
+            if let Some(value) = downstream_vp_status.as_deref() {
+                head.push_str(&format!("X-OAN-VP-Status: {value}\r\n"));
+            }
+            if let Some(value) = downstream_vp_receipt.as_deref() {
+                head.push_str(&format!("X-OAN-VP-Receipt-Id: {value}\r\n"));
+            }
+            head.push_str(&vp_receipt_header);
             head.push_str(&format!(
                 "Content-Length: {}\r\nConnection: close\r\n\r\n",
                 bytes.len()
@@ -390,7 +422,7 @@ async fn handle(
         if is_stream {
             *response_started = true;
             socket
-                .write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header).as_bytes())
+                .write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header, vp_receipt_header).as_bytes())
                 .await
                 .map_err(|_| "response_write_failed")?;
             write_chunk(socket, &bytes).await?;
@@ -414,7 +446,7 @@ async fn handle(
             .or_else(|| headers.get("mcp-session-id").map(String::as_str))
             .map(|v| format!("Mcp-Session-Id: {v}\r\n"))
             .unwrap_or_default();
-        let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}X-OAN-Response-Envelope: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, encoded_response);
+        let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}{}X-OAN-Response-Envelope: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, vp_receipt_header, encoded_response);
         socket
             .write_all(head.as_bytes())
             .await
@@ -461,7 +493,7 @@ async fn handle(
     if receiver_proof.is_some() || stream_proof {
         *response_started = true;
         if is_stream {
-            socket.write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header).as_bytes()).await.map_err(|_| "response_write_failed")?;
+            socket.write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header, vp_receipt_header).as_bytes()).await.map_err(|_| "response_write_failed")?;
             write_chunk(socket, &bytes).await?;
             socket
                 .write_all(b"0\r\n\r\n")
@@ -472,7 +504,7 @@ async fn handle(
         let proof_header = receiver_proof
             .map(|value| format!("X-OAN-Response-Envelope: {value}\r\n"))
             .unwrap_or_default();
-        let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, proof_header);
+        let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, vp_receipt_header, proof_header);
         socket
             .write_all(head.as_bytes())
             .await
@@ -496,7 +528,7 @@ async fn handle(
         .encode(serde_json::to_vec(&signed_response).map_err(|_| "response_signing_failed")?);
     if is_stream {
         *response_started = true;
-        socket.write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header).as_bytes()).await.map_err(|_| "response_write_failed")?;
+        socket.write_all(format!("HTTP/1.1 {}\r\nTransfer-Encoding: chunked\r\nContent-Type: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), content_type, session_header, vp_receipt_header).as_bytes()).await.map_err(|_| "response_write_failed")?;
         write_chunk(socket, &bytes).await?;
         write_chunk(
             socket,
@@ -513,7 +545,7 @@ async fn handle(
             .map_err(|_| "response_write_failed")?;
         return Ok(());
     }
-    let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}X-OAN-Response-Envelope: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, encoded_response);
+    let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n{}{}X-OAN-Response-Envelope: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), bytes.len(), content_type, session_header, vp_receipt_header, encoded_response);
     socket
         .write_all(head.as_bytes())
         .await

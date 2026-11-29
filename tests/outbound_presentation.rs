@@ -23,6 +23,7 @@ enum Behavior {
     Normal,
     TransportFailure,
     MissingCapability,
+    ContractMismatch,
     SensitiveReceipt,
 }
 impl RuntimeIpcTransport for Mock {
@@ -38,6 +39,9 @@ impl RuntimeIpcTransport for Mock {
         let presentation = match operation {
             "presentation.capabilities" => json!({
                 "schemaVersion":"1","requestId":request_id,"decision":"allow","result":{
+                    "contractDigest":if matches!(self.behavior, Behavior::ContractMismatch) {
+                        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+                    } else { "sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f" },
                     "operations":if matches!(self.behavior, Behavior::MissingCapability) {
                         json!(["presentation.request.verify"])
                     } else {
@@ -278,6 +282,7 @@ async fn runtime_failure_and_missing_capability_fail_closed() {
     for (behavior, expected) in [
         (Behavior::TransportFailure, "runtime_unavailable"),
         (Behavior::MissingCapability, "vp_runtime_unsupported"),
+        (Behavior::ContractMismatch, "vp_runtime_unsupported"),
     ] {
         let runtime = AuthenticatedRuntimeConnector::new(
             Mock {
