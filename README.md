@@ -54,7 +54,7 @@ cross-host A2A/MCP business composition has also been exercised by the end-to-en
 
 For a Windows cross-language IPC check, build the sibling Runtime with
 `npm --prefix ../oan-identity-runtime run build`, then run
-`cargo test --test windows_pipe -- --include-ignored`. This starts a local
+`cargo test --test windows_pipe`. This starts a local
 Node Runtime test listener and checks the real Gateway connector against it.
 
 A buildable development framework is now present. This is not yet a production identity service or a complete mutual-authentication implementation. Detailed design, development planning, and framework reviews are maintained separately in `oan-design-docs`. Source code uses English by default.
