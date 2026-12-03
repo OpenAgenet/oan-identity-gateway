@@ -223,14 +223,20 @@ fn passthrough_requires_a_receiver_terminal_proof() {
 
 #[test]
 fn passthrough_only_preserves_bounded_public_vp_denials() {
-    assert_eq!(
-        public_vp_denial_code(
-            502,
-            "application/json; charset=utf-8",
-            br#"{"error":"vp_credential_revoked"}"#,
-        ),
-        Some("vp_credential_revoked")
-    );
+    for code in [
+        "vp_credential_revoked",
+        "vp_credential_expired",
+        "vp_credential_status_unknown",
+        "vp_issuer_untrusted",
+        "vp_governance_rejected",
+        "vp_request_binding_mismatch",
+    ] {
+        let body = format!(r#"{{"error":"{code}"}}"#);
+        assert_eq!(
+            public_vp_denial_code(502, "application/json; charset=utf-8", body.as_bytes()),
+            Some(code)
+        );
+    }
     assert_eq!(
         public_vp_denial_code(
             200,
@@ -261,6 +267,18 @@ fn passthrough_only_preserves_bounded_public_vp_denials() {
     );
     assert_eq!(
         public_vp_denial_code(502, "application/json", &vec![b'x'; 4097]),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(
+            302,
+            "application/json",
+            br#"{"error":"vp_credential_revoked"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(502, "application/json", b"not-json"),
         None
     );
 }
