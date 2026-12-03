@@ -27,6 +27,14 @@ const MAX_REQUEST_HEADERS: usize = 320 * 1024;
 const MAX_REQUEST_BODY: usize = 256 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+const PUBLIC_VP_DENIAL_CODES: [&str; 6] = [
+    "vp_credential_revoked",
+    "vp_credential_expired",
+    "vp_credential_status_unknown",
+    "vp_issuer_untrusted",
+    "vp_governance_rejected",
+    "vp_request_binding_mismatch",
+];
 
 pub fn has_terminal_response_proof(bytes: &[u8]) -> bool {
     bytes
@@ -35,6 +43,32 @@ pub fn has_terminal_response_proof(bytes: &[u8]) -> bool {
         || bytes
             .windows(b"event: oan-response-proof\r\ndata: ".len())
             .any(|window| window == b"event: oan-response-proof\r\ndata: ")
+}
+
+pub fn public_vp_denial_code(
+    status: u16,
+    content_type: &str,
+    bytes: &[u8],
+) -> Option<&'static str> {
+    if status < 400
+        || bytes.len() > 4096
+        || !content_type
+            .split(';')
+            .next()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    let code = object.get("error")?.as_str()?;
+    PUBLIC_VP_DENIAL_CODES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == code)
 }
 
 pub async fn serve(config: Config) -> Result<(), String> {
@@ -174,7 +208,11 @@ async fn handle(
     .await
     .map_err(|error| {
         eprintln!("Runtime VP verification failed: {error}");
-        "vp_verification_failed"
+        if PUBLIC_VP_DENIAL_CODES.contains(&error.as_str()) {
+            error
+        } else {
+            "vp_verification_failed".into()
+        }
     })?;
     let proxy_did = config
         .gateway_did
@@ -397,6 +435,11 @@ async fn handle(
         // response locally (which would both misrepresent the signer and
         // surface a misleading IPC schema error).
         if config.outbound_passthrough {
+            if let Some(code) = public_vp_denial_code(status.as_u16(), &content_type, &bytes) {
+                *response_started = true;
+                write_error(socket, status.as_u16(), code).await?;
+                return Ok(());
+            }
             return Err("response_proof_missing".into());
         }
 

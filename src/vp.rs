@@ -197,17 +197,22 @@ fn parse_verified_response(
         || value.get("requestId").and_then(Value::as_str) != Some(correlation_id)
         || value.get("decision").and_then(Value::as_str) != Some("allow")
     {
-        if let Some(code) = value
-            .get("errorCode")
-            .and_then(Value::as_str)
-            .filter(|code| {
-                code.starts_with("vp_")
-                    && code
-                        .chars()
-                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-            })
+        if value.get("schemaVersion").and_then(Value::as_str) == Some("1")
+            && value.get("requestId").and_then(Value::as_str) == Some(correlation_id)
         {
-            eprintln!("Runtime VP verification denied: {code}");
+            if let Some(code) = value
+                .get("errorCode")
+                .and_then(Value::as_str)
+                .filter(|code| {
+                    code.starts_with("vp_")
+                        && code
+                            .chars()
+                            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                })
+            {
+                eprintln!("Runtime VP verification denied: {code}");
+                return Err(code.to_owned());
+            }
         }
         return Err("vp_verification_denied".into());
     }
@@ -525,6 +530,24 @@ mod tests {
             "tool.run",
             "sha256:binding",
         )
+    }
+
+    #[test]
+    fn bound_public_runtime_denial_preserves_its_code_only_for_the_current_request() {
+        let denied = json!({
+            "schemaVersion":"1","requestId":"correlation-1","decision":"deny",
+            "errorCode":"vp_credential_revoked"
+        });
+        assert_eq!(
+            parse_response(denied.clone()).unwrap_err(),
+            "vp_credential_revoked"
+        );
+        let mut wrong_request = denied;
+        wrong_request["requestId"] = json!("another-correlation");
+        assert_eq!(
+            parse_response(wrong_request).unwrap_err(),
+            "vp_verification_denied"
+        );
     }
 
     #[test]

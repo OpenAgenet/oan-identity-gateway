@@ -3,7 +3,7 @@
 // Initial author: JINLIANG XU
 // Email: jlxufly@gmail.com
 
-use oan_identity_gateway::server::has_terminal_response_proof;
+use oan_identity_gateway::server::{has_terminal_response_proof, public_vp_denial_code};
 use oan_identity_gateway::{
     config::Config,
     envelope::{response_signing_intent, VerifiedProxyEnvelope},
@@ -219,6 +219,50 @@ fn passthrough_requires_a_receiver_terminal_proof() {
     assert!(has_terminal_response_proof(
         b"event: oan-response-proof\r\ndata: proof\r\n\r\n"
     ));
+}
+
+#[test]
+fn passthrough_only_preserves_bounded_public_vp_denials() {
+    assert_eq!(
+        public_vp_denial_code(
+            502,
+            "application/json; charset=utf-8",
+            br#"{"error":"vp_credential_revoked"}"#,
+        ),
+        Some("vp_credential_revoked")
+    );
+    assert_eq!(
+        public_vp_denial_code(
+            200,
+            "application/json",
+            br#"{"error":"vp_credential_revoked"}"#
+        ),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(502, "text/plain", br#"{"error":"vp_credential_revoked"}"#),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(
+            502,
+            "application/json",
+            br#"{"error":"private_runtime_error"}"#,
+        ),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(
+            502,
+            "application/json",
+            br#"{"error":"vp_credential_revoked","detail":"untrusted"}"#,
+        ),
+        None
+    );
+    assert_eq!(
+        public_vp_denial_code(502, "application/json", &vec![b'x'; 4097]),
+        None
+    );
 }
 
 #[test]
