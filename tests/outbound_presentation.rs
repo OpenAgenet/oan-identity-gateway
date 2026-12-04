@@ -41,7 +41,7 @@ impl RuntimeIpcTransport for Mock {
                 "schemaVersion":"1","requestId":request_id,"decision":"allow","result":{
                     "contractDigest":if matches!(self.behavior, Behavior::ContractMismatch) {
                         "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                    } else { "sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b" },
+                    } else { "sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50" },
                     "operations":if matches!(self.behavior, Behavior::MissingCapability) {
                         json!(["presentation.request.verify"])
                     } else {

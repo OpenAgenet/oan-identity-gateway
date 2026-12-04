@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PRESENTATION_CONTRACT_DIGEST: &str =
-    "sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b";
+    "sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50";
 use sha2::Digest;
 
 #[derive(Debug, Deserialize)]
@@ -426,7 +426,7 @@ mod tests {
             let request_id = inner["requestId"].as_str().unwrap();
             let presentation = if inner["operation"] == "presentation.capabilities" {
                 json!({"schemaVersion":"1","requestId":request_id,"decision":"allow","result":{
-                    "schemaVersion":"1","contractDigest":"sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b","profiles":if self.capability_supported {json!(["oan-vp"])} else {json!([])},
+                    "schemaVersion":"1","contractDigest":"sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50","profiles":if self.capability_supported {json!(["oan-vp"])} else {json!([])},
                     "cryptosuites":["eddsa-jcs-2022","mldsa44-jcs-2024"],"maxPresentationBytes":196608,
                     "operations":if self.capability_supported {json!(["presentation.verify"])} else {json!([])}}})
             } else {
@@ -445,7 +445,7 @@ mod tests {
                     "did:oan:TEST:resource#service-1",
                 );
                 json!({"schemaVersion":"1","requestId":request_id,"decision":"allow","receiptId":"receipt-1","result":{
-                    "schemaVersion":"1","contractDigest":"sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1","cryptosuite":"mldsa44-jcs-2024",
+                    "schemaVersion":"1","contractDigest":"sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1","cryptosuite":"mldsa44-jcs-2024",
                     "caller":"gateway","tenant":"tenant-a","holder":holder,"verifier":"did:oan:TEST:resource",
                     "sessionId":context["sessionId"],"operation":context["operation"],"requestBindingDigest":binding,
                     "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
@@ -514,7 +514,7 @@ mod tests {
     fn verified_response() -> Value {
         json!({
             "schemaVersion":"1","requestId":"correlation-1","decision":"allow","receiptId":"receipt-1",
-            "result":{"schemaVersion":"1","contractDigest":"sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
+            "result":{"schemaVersion":"1","contractDigest":"sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
                 "caller":"gateway","tenant":"tenant-a","holder":"did:oan:TEST:holder","verifier":"did:oan:TEST:resource",
                 "sessionId":"session-1","operation":"tool.run","requestBindingDigest":"sha256:binding",
                 "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
