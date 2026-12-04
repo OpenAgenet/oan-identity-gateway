@@ -10,7 +10,7 @@ use crate::{
 use serde_json::{json, Value};
 
 const PRESENTATION_CONTRACT_DIGEST: &str =
-    "sha256:4ff5daca7315651ee433ddad62934a6188d7080b040d0e2317b80015b3e966c7";
+    "sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b";
 use sha2::{Digest, Sha256};
 
 pub struct OutboundPresentationInput<'a> {
