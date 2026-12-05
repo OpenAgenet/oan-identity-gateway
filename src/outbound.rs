@@ -33,6 +33,7 @@ pub struct OutboundPresentationOptions {
     pub session_id: String,
     pub service_ref: String,
     pub content_type: Option<String>,
+    pub cryptosuite: Option<String>,
     pub timeout_ms: u64,
 }
 
@@ -70,6 +71,7 @@ pub async fn send_authenticated_with_presentation<T: RuntimeIpcTransport>(
             payload_digest: Some(&business_payload_digest),
             service_ref: &options.service_ref,
             signed_request: options.signed_request.as_ref(),
+            cryptosuite: options.cryptosuite.as_deref(),
             timeout_ms: options.timeout_ms,
         },
     )
@@ -214,6 +216,7 @@ mod tests {
             session_id: "session-1".into(),
             service_ref: "did:oan:TEST:peer#service".into(),
             content_type: Some("application/json".into()),
+            cryptosuite: None,
             timeout_ms: 1000,
         };
         assert_eq!(

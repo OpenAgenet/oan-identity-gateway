@@ -29,6 +29,7 @@ pub struct OutboundPresentationInput<'a> {
     pub payload_digest: Option<&'a str>,
     pub service_ref: &'a str,
     pub signed_request: Option<&'a Value>,
+    pub cryptosuite: Option<&'a str>,
     pub timeout_ms: u64,
 }
 
@@ -62,6 +63,12 @@ pub async fn create_outbound<T: RuntimeIpcTransport>(
         .ok_or("vp_request_malformed")?;
     require_request_binding(request, &input)?;
     let identity_ref = input.identity_ref.ok_or("vp_identity_ref_missing")?;
+    if input
+        .cryptosuite
+        .is_some_and(|value| !supported_cryptosuite(value))
+    {
+        return Err("vp_cryptosuite_unsupported".into());
+    }
     let mut context = json!({
         "identityRef": identity_ref, "peerDid": input.peer_did, "purpose": input.purpose,
         "protocol": input.protocol, "operation": input.operation, "sessionId": input.session_id,
@@ -76,7 +83,7 @@ pub async fn create_outbound<T: RuntimeIpcTransport>(
     let capability = runtime.presentation(json!({
         "schemaVersion":"1", "requestId":capability_id, "operation":"presentation.capabilities"
     }), input.timeout_ms).await?;
-    require_capabilities(&capability, &capability_id)?;
+    require_capabilities(&capability, &capability_id, input.cryptosuite)?;
     let verify_id = format!("vp-request-verify-{}", short_digest(request_id));
     let verified = runtime.presentation(json!({
         "schemaVersion":"1", "requestId":verify_id, "operation":"presentation.request.verify",
@@ -87,11 +94,18 @@ pub async fn create_outbound<T: RuntimeIpcTransport>(
         "vp-create-{}",
         short_digest(&format!("{}:{}", input.session_id, request_id))
     );
+    let mut create_input = json!({"context":context,"signedRequest":signed_request});
+    if let Some(cryptosuite) = input.cryptosuite {
+        create_input
+            .as_object_mut()
+            .unwrap()
+            .insert("cryptosuite".into(), Value::String(cryptosuite.into()));
+    }
     let created = runtime
         .presentation(
             json!({
                 "schemaVersion":"1", "requestId":create_id, "operation":"presentation.create",
-                "input":{"context":context,"signedRequest":signed_request}
+                "input":create_input
             }),
             input.timeout_ms,
         )
@@ -135,6 +149,11 @@ pub async fn create_outbound<T: RuntimeIpcTransport>(
             .and_then(Value::as_str)
             != input.protocol_version
         || presentation.get("holder").and_then(Value::as_str) != Some(input.local_holder_did)
+        || !valid_generated_presentation_proof(
+            &presentation,
+            input.local_holder_did,
+            input.cryptosuite,
+        )
         || receipt.get("requestId").and_then(Value::as_str) != Some(request_id)
         || receipt.get("holder").and_then(Value::as_str) != Some(input.local_holder_did)
         || receipt.get("verifier").and_then(Value::as_str) != Some(input.peer_did)
@@ -244,7 +263,11 @@ fn require_request_binding(
     Ok(())
 }
 
-fn require_capabilities(value: &Value, request_id: &str) -> Result<(), String> {
+fn require_capabilities(
+    value: &Value,
+    request_id: &str,
+    selected_cryptosuite: Option<&str>,
+) -> Result<(), String> {
     require_allow(value, request_id)?;
     if value
         .pointer("/result/contractDigest")
@@ -267,7 +290,82 @@ fn require_capabilities(value: &Value, request_id: &str) -> Result<(), String> {
     {
         return Err("vp_runtime_unsupported".into());
     }
+    let cryptosuites = value
+        .pointer("/result/cryptosuites")
+        .and_then(Value::as_array)
+        .ok_or("vp_runtime_unsupported")?;
+    if cryptosuites.is_empty()
+        || cryptosuites.iter().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|value| !supported_cryptosuite(value))
+        })
+        || cryptosuites.iter().enumerate().any(|(index, value)| {
+            cryptosuites[..index]
+                .iter()
+                .any(|previous| previous == value)
+        })
+        || selected_cryptosuite.is_some_and(|selected| {
+            !cryptosuites
+                .iter()
+                .any(|value| value.as_str() == Some(selected))
+        })
+    {
+        return Err("vp_runtime_unsupported".into());
+    }
     Ok(())
+}
+
+fn valid_generated_presentation_proof(
+    presentation: &Value,
+    holder: &str,
+    expected_cryptosuite: Option<&str>,
+) -> bool {
+    let Some(proof) = presentation.get("proof") else {
+        return false;
+    };
+    let Some(cryptosuite) = proof.get("cryptosuite").and_then(Value::as_str) else {
+        return false;
+    };
+    if proof.get("type").and_then(Value::as_str) != Some("DataIntegrityProof")
+        || proof.get("proofPurpose").and_then(Value::as_str) != Some("authentication")
+        || !proof
+            .get("verificationMethod")
+            .and_then(Value::as_str)
+            .is_some_and(|method| method.starts_with(&format!("{holder}#")))
+        || !supported_cryptosuite(cryptosuite)
+        || expected_cryptosuite.is_some_and(|expected| expected != cryptosuite)
+    {
+        return false;
+    }
+    let Some(proof_value) = proof.get("proofValue").and_then(Value::as_str) else {
+        return false;
+    };
+    match cryptosuite {
+        "mldsa44-jcs-2024" => {
+            proof_value.len() == 3228
+                && proof_value.starts_with('u')
+                && proof_value[1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        }
+        _ => {
+            (2..=1024).contains(&proof_value.len())
+                && proof_value.starts_with('z')
+                && proof_value[1..].bytes().all(|byte| {
+                    matches!(byte,
+                        b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z'
+                        | b'a'..=b'k' | b'm'..=b'z')
+                })
+        }
+    }
+}
+
+fn supported_cryptosuite(value: &str) -> bool {
+    matches!(
+        value,
+        "eddsa-jcs-2022" | "oan-sm2-sm3-jcs-2026" | "mldsa44-jcs-2024"
+    )
 }
 
 fn require_allow(value: &Value, request_id: &str) -> Result<(), String> {

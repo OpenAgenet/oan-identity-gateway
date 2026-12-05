@@ -155,6 +155,9 @@ fn validate_capability(
     profile: &str,
     max_bytes: usize,
 ) -> Result<(), String> {
+    let cryptosuites = value
+        .pointer("/result/cryptosuites")
+        .and_then(Value::as_array);
     if value.get("schemaVersion").and_then(Value::as_str) != Some("1")
         || value.get("requestId").and_then(Value::as_str) != Some(request_id)
         || value.get("decision").and_then(Value::as_str) != Some("allow")
@@ -174,6 +177,18 @@ fn validate_capability(
             .pointer("/result/maxPresentationBytes")
             .and_then(Value::as_u64)
             .is_none_or(|v| v < max_bytes as u64)
+        || cryptosuites.is_none_or(|values| {
+            values.is_empty()
+                || values.iter().any(|value| {
+                    value
+                        .as_str()
+                        .is_none_or(|value| !supported_cryptosuite(value))
+                })
+                || values
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| values[..index].iter().any(|previous| previous == value))
+        })
     {
         Err("vp_runtime_unsupported".into())
     } else {
@@ -227,6 +242,10 @@ fn parse_verified_response(
         && result.get("decision").and_then(Value::as_str) == Some("allow")
         && result.get("receiptId").and_then(Value::as_str) == Some(receipt)
         && result.get("requestId").and_then(Value::as_str) == Some(presentation_request_id)
+        && result
+            .get("cryptosuite")
+            .and_then(Value::as_str)
+            .is_some_and(supported_cryptosuite)
         && result.get("holder").and_then(Value::as_str) == Some(holder)
         && result.get("verifier").and_then(Value::as_str) == Some(verifier)
         && result.get("caller").and_then(Value::as_str) == Some(caller_id)
@@ -271,10 +290,10 @@ fn parse_verified_response(
                 || v.get("claimsPolicy").and_then(Value::as_str) != Some("satisfied")
                 || v.get("issuer").and_then(Value::as_str).is_none()
                 || v.get("subject").and_then(Value::as_str).is_none()
-                || !matches!(
-                    v.get("cryptosuite").and_then(Value::as_str),
-                    Some("eddsa-jcs-2022" | "oan-sm2-sm3-jcs-2026" | "mldsa44-jcs-2024")
-                )
+                || !v
+                    .get("cryptosuite")
+                    .and_then(Value::as_str)
+                    .is_some_and(supported_cryptosuite)
                 || !v
                     .get("issuer")
                     .and_then(Value::as_str)
@@ -331,6 +350,12 @@ fn parse_verified_response(
         expires_at,
         expires_at_unix_ms,
     })
+}
+fn supported_cryptosuite(value: &str) -> bool {
+    matches!(
+        value,
+        "eddsa-jcs-2022" | "oan-sm2-sm3-jcs-2026" | "mldsa44-jcs-2024"
+    )
 }
 fn safe_header_token(value: &str) -> bool {
     !value.is_empty()
@@ -514,7 +539,7 @@ mod tests {
     fn verified_response() -> Value {
         json!({
             "schemaVersion":"1","requestId":"correlation-1","decision":"allow","receiptId":"receipt-1",
-            "result":{"schemaVersion":"1","contractDigest":"sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1",
+            "result":{"schemaVersion":"1","contractDigest":"sha256:72e4ff7fdbeaf4719754c19988117d5e46c24b2758633ec81a31ad2f3fa64d50","decision":"allow","receiptId":"receipt-1","requestId":"presentation-request-1","cryptosuite":"mldsa44-jcs-2024",
                 "caller":"gateway","tenant":"tenant-a","holder":"did:oan:TEST:holder","verifier":"did:oan:TEST:resource",
                 "sessionId":"session-1","operation":"tool.run","requestBindingDigest":"sha256:binding",
                 "presentation":{"structure":"valid","holderProof":"valid","requestBinding":"valid","replay":"fresh"},
@@ -661,12 +686,55 @@ mod tests {
         assert_eq!(*calls.lock().unwrap(), 4);
     }
 
+    #[tokio::test]
+    async fn mldsa_presentation_size_limit_is_enforced_before_runtime_work() {
+        let mut value = envelope();
+        value["message"]["payload"]["vp"]["presentation"]["proof"] = json!({
+            "type":"DataIntegrityProof","cryptosuite":"mldsa44-jcs-2024",
+            "verificationMethod":"did:oan:TEST:holder#key-mldsa44",
+            "proofPurpose":"authentication","proofValue":format!("u{}", "A".repeat(3227))
+        });
+        let presentation_bytes =
+            serde_json::to_vec(value.pointer("/message/payload/vp/presentation").unwrap())
+                .unwrap()
+                .len();
+
+        let accepted_calls = Arc::new(Mutex::new(0));
+        let mut accepted = input(&value, VpMode::Required);
+        accepted.max_presentation_bytes = presentation_bytes;
+        assert!(matches!(
+            enforce(
+                &connector(false, true, "did:oan:TEST:holder", accepted_calls.clone()),
+                accepted
+            )
+            .await
+            .unwrap(),
+            VpBoundaryResult::Verified(_)
+        ));
+        assert_eq!(*accepted_calls.lock().unwrap(), 2);
+
+        let rejected_calls = Arc::new(Mutex::new(0));
+        let mut rejected = input(&value, VpMode::Required);
+        rejected.max_presentation_bytes = presentation_bytes - 1;
+        assert_eq!(
+            enforce(
+                &connector(false, true, "did:oan:TEST:holder", rejected_calls.clone()),
+                rejected
+            )
+            .await
+            .unwrap_err(),
+            "vp_malformed"
+        );
+        assert_eq!(*rejected_calls.lock().unwrap(), 0);
+    }
+
     #[test]
     fn runtime_allow_result_rejects_cross_boundary_mutations() {
         assert!(parse_response(verified_response()).is_ok());
         for (pointer, replacement) in [
             ("/requestId", json!("other-correlation")),
             ("/result/requestId", json!("other-request")),
+            ("/result/cryptosuite", json!("unknown-suite")),
             ("/result/caller", json!("other-gateway")),
             ("/result/tenant", json!("tenant-b")),
             ("/result/holder", json!("did:oan:TEST:other-holder")),
@@ -699,6 +767,32 @@ mod tests {
             parse_response(header_injection).unwrap_err(),
             "vp_result_malformed"
         );
+    }
+
+    #[test]
+    fn runtime_capability_rejects_unknown_empty_and_duplicate_cryptosuites() {
+        let capability = || {
+            json!({
+                "schemaVersion":"1","requestId":"capability-1","decision":"allow","result":{
+                    "contractDigest":PRESENTATION_CONTRACT_DIGEST,"profiles":["oan-vp"],
+                    "operations":["presentation.verify"],"maxPresentationBytes":196608,
+                    "cryptosuites":["eddsa-jcs-2022","mldsa44-jcs-2024"]
+                }
+            })
+        };
+        assert!(validate_capability(&capability(), "capability-1", "oan-vp", 4096).is_ok());
+        for suites in [
+            json!([]),
+            json!(["unknown-suite"]),
+            json!(["mldsa44-jcs-2024", "mldsa44-jcs-2024"]),
+        ] {
+            let mut value = capability();
+            value["result"]["cryptosuites"] = suites;
+            assert_eq!(
+                validate_capability(&value, "capability-1", "oan-vp", 4096).unwrap_err(),
+                "vp_runtime_unsupported"
+            );
+        }
     }
 
     #[tokio::test]

@@ -25,6 +25,11 @@ enum Behavior {
     MissingCapability,
     ContractMismatch,
     SensitiveReceipt,
+    UnknownCapabilitySuite,
+    UnknownPresentationSuite,
+    TruncatedMldsaProof,
+    MissingSelectedSuite,
+    EdPresentation,
 }
 impl RuntimeIpcTransport for Mock {
     async fn round_trip(&self, frame: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -46,16 +51,45 @@ impl RuntimeIpcTransport for Mock {
                         json!(["presentation.request.verify"])
                     } else {
                         json!(["presentation.request.verify","presentation.create"])
-                    }
+                    },
+                    "cryptosuites":if matches!(self.behavior, Behavior::UnknownCapabilitySuite) {
+                        json!(["unknown-suite"])
+                    } else if matches!(self.behavior, Behavior::MissingSelectedSuite) {
+                        json!(["eddsa-jcs-2022"])
+                    } else { json!(["eddsa-jcs-2022","mldsa44-jcs-2024"]) }
                 }
             }),
             "presentation.request.verify" => json!({
                 "schemaVersion":"1","requestId":request_id,"decision":"allow","result":request["input"]["signedRequest"]
             }),
-            "presentation.create" => json!({
+            "presentation.create" => {
+                assert_eq!(
+                    request["input"]["cryptosuite"],
+                    if matches!(self.behavior, Behavior::EdPresentation) {
+                        "eddsa-jcs-2022"
+                    } else {
+                        "mldsa44-jcs-2024"
+                    }
+                );
+                json!({
                 "schemaVersion":"1","requestId":request_id,"decision":"allow","receiptId":"generation-1","result":{
                     "presentation":{
                         "holder":"did:oan:TEST:holder",
+                        "proof":{
+                            "type":"DataIntegrityProof",
+                            "cryptosuite":if matches!(self.behavior, Behavior::UnknownPresentationSuite) {
+                                "unknown-suite"
+                            } else if matches!(self.behavior, Behavior::EdPresentation) {
+                                "eddsa-jcs-2022"
+                            } else { "mldsa44-jcs-2024" },
+                            "verificationMethod":"did:oan:TEST:holder#key-pq-1",
+                            "proofPurpose":"authentication",
+                            "proofValue":if matches!(self.behavior, Behavior::TruncatedMldsaProof) {
+                                format!("u{}", "A".repeat(128))
+                            } else if matches!(self.behavior, Behavior::EdPresentation) {
+                                format!("z{}", "1".repeat(88))
+                            } else { format!("u{}", "A".repeat(3227)) }
+                        },
                         "presentationContext":{
                             "requestId":"request-1","sessionId":"session-1","operation":"resource.invoke",
                             "verifier":"did:oan:TEST:peer","purpose":request["input"]["context"]["purpose"],
@@ -75,7 +109,8 @@ impl RuntimeIpcTransport for Mock {
                         "presentationDigest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                     }) }
                 }
-            }),
+                })
+            }
             _ => unreachable!(),
         };
         Ok(serde_json::to_vec(&json!({
@@ -122,6 +157,7 @@ fn input<'a>(request: Option<&'a Value>) -> OutboundPresentationInput<'a> {
         ),
         service_ref: "did:oan:TEST:peer#service",
         signed_request: request,
+        cryptosuite: Some("mldsa44-jcs-2024"),
         timeout_ms: 1000,
     }
 }
@@ -144,6 +180,10 @@ async fn holder_side_verifies_request_then_creates_bound_presentation() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        created.presentation.pointer("/proof/cryptosuite"),
+        Some(&json!("mldsa44-jcs-2024"))
+    );
     assert_eq!(
         calls.lock().unwrap().as_slice(),
         [
@@ -283,6 +323,8 @@ async fn runtime_failure_and_missing_capability_fail_closed() {
         (Behavior::TransportFailure, "runtime_unavailable"),
         (Behavior::MissingCapability, "vp_runtime_unsupported"),
         (Behavior::ContractMismatch, "vp_runtime_unsupported"),
+        (Behavior::UnknownCapabilitySuite, "vp_runtime_unsupported"),
+        (Behavior::MissingSelectedSuite, "vp_runtime_unsupported"),
     ] {
         let runtime = AuthenticatedRuntimeConnector::new(
             Mock {
@@ -302,6 +344,54 @@ async fn runtime_failure_and_missing_capability_fail_closed() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn malformed_or_unknown_generated_proof_fails_closed() {
+    for behavior in [
+        Behavior::UnknownPresentationSuite,
+        Behavior::TruncatedMldsaProof,
+    ] {
+        let runtime = AuthenticatedRuntimeConnector::new(
+            Mock {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                behavior,
+            },
+            "x".repeat(32),
+            "boundary".into(),
+            Some("tenant-a".into()),
+        )
+        .unwrap();
+        let request = signed_request();
+        assert_eq!(
+            create_outbound(&runtime, input(Some(&request)))
+                .await
+                .unwrap_err(),
+            "vp_create_result_binding_mismatch"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_legacy_suite_remains_selectable() {
+    let runtime = AuthenticatedRuntimeConnector::new(
+        Mock {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            behavior: Behavior::EdPresentation,
+        },
+        "x".repeat(32),
+        "boundary".into(),
+        Some("tenant-a".into()),
+    )
+    .unwrap();
+    let request = signed_request();
+    let mut selected = input(Some(&request));
+    selected.cryptosuite = Some("eddsa-jcs-2022");
+    let created = create_outbound(&runtime, selected).await.unwrap().unwrap();
+    assert_eq!(
+        created.presentation.pointer("/proof/cryptosuite"),
+        Some(&json!("eddsa-jcs-2022"))
+    );
 }
 
 #[tokio::test]
